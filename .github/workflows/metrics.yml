@@ -1,9 +1,21 @@
 name: metrics
 
 on:
-  schedule: [{cron: "0 */1 * * *"}]
+  schedule:
+    # Every 6 hours, offset from the top of the hour (GitHub's scheduler is
+    # least congested off-peak and cron runs are often delayed anyway)
+    - cron: "17 */6 * * *"
   workflow_dispatch:
   push:
+    branches: [main]
+
+# Prevent overlapping runs from racing on the force-push
+concurrency:
+  group: metrics-image
+  cancel-in-progress: true
+
+permissions:
+  contents: write
 
 env:
   IMAGE_BRANCH: ci-generated-metrics
@@ -11,19 +23,13 @@ env:
 jobs:
   metrics:
     runs-on: ubuntu-latest
-    environment: 
-      name: production
-    permissions:
-      contents: write
+    timeout-minutes: 15
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v3
-        with:
-          fetch-depth: 0
-      - name: Checkout branch
-        run: git checkout --orphan $IMAGE_BRANCH
+        uses: actions/checkout@v7
+
       - name: Generate metrics image
-        uses: lowlighter/metrics@latest
+        uses: lowlighter/metrics@v3.34
         with:
           token: ${{ secrets.METRICS_TOKEN }}
           base: header, activity, community, repositories
@@ -43,13 +49,22 @@ jobs:
           plugin_languages_recent_days: 14
           plugin_notable: yes
           plugin_notable_repositories: no
-      - name: Force push image
+
+      # /metrics_renders is created with sudo by the action itself and filled
+      # by a root Docker container, so sudo is required to copy the renders out
+      - name: Publish image to ${{ env.IMAGE_BRANCH }} branch
         run: |
-          git config user.name github-actions[bot]
-          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          set -euo pipefail
+          if [ -z "$(ls -A /metrics_renders 2>/dev/null)" ]; then
+            echo "::error::/metrics_renders is empty — the metrics image was not generated"
+            exit 1
+          fi
+          git checkout --orphan "$IMAGE_BRANCH"
           git reset --hard
-          git clean -df
-          sudo cp /metrics_renders/* ./
-          git add --all
-          git commit -m "Update metrics image"
-          git push --force --set-upstream origin $IMAGE_BRANCH
+          git clean -fdq
+          sudo cp -r /metrics_renders/. ./
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "chore: update metrics image"
+          git push --force --set-upstream origin "$IMAGE_BRANCH"
