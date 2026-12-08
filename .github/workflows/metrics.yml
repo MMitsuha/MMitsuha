@@ -24,6 +24,9 @@ jobs:
   metrics:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # METRICS_TOKEN is stored as a secret scoped to this environment
+    environment:
+      name: production
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
